@@ -4,6 +4,15 @@
 
 ### Added
 
+- `find(*conditions, order_by=, limit=, include_deleted=, **filters)` and
+  `find_one(...)`. Conditions are column expressions such as
+  `User.age >= 18`, `User.name.ilike("%a%")`, `a | b` and `~a`, so ranges,
+  `LIKE`, `IN` and `OR` need no SQLAlchemy imports. Keyword arguments stay
+  exact-match filters. `find("some-id")` raises a `TypeError` pointing to
+  `get(id)`.
+- `paginate()`, `exists()`, `count_all()` and `filter_and_count_all()` take
+  the same conditions, and `include_deleted=`. `filter_all()` and
+  `filter_one()` are now aliases of `find()` and `find_one()`.
 - `paginate()` is now usable straight from a view:
   - `page` and `per_page` accept raw `request.args` strings. Missing,
     non-numeric and out-of-range values fall back to page 1 and 10 per page.
@@ -12,7 +21,6 @@
     expressions or a list. Unknown or hidden fields raise the new
     `InvalidSortError` (400, JSON body). The primary key is always the final
     tie-breaker.
-  - `**filters` for exact-match `column=value` filters.
   - `query=` paginates a custom `select(Model)` statement.
   - `include_deleted=` includes soft-deleted rows.
   - `count=False` skips the `COUNT` query.
@@ -21,6 +29,10 @@
 
 ### Changed
 
+- `paginate()`'s `page` and `per_page` are keyword arguments. Passing them by
+  position (`paginate(2, 20)`) still works but raises a `DeprecationWarning`.
+- Unknown keyword filters raise `TypeError` naming the attribute (previously
+  SQLAlchemy's `InvalidRequestError`).
 - `per_page` is capped at 100 by default. Pass `max_per_page=None` for the
   old behaviour.
 - `paginate()` no longer runs a `COUNT` query when the page it fetched is the

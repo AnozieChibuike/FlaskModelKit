@@ -12,6 +12,7 @@ from __future__ import annotations
 import enum
 import json
 import uuid
+import warnings
 import weakref
 from collections.abc import Mapping
 from datetime import date, datetime, time, timezone
@@ -304,6 +305,12 @@ _DEFAULT_PER_PAGE = 10
 _MAX_PAGE = 2**31 - 1  # keeps OFFSET inside a 64-bit integer on every backend
 
 
+def _is_condition(value: Any) -> bool:
+    """A SQL expression usable in WHERE: ``User.age >= 18``, ``a | b``,
+    ``User.name.ilike(...)``, or a boolean column such as ``User.is_active``."""
+    return isinstance(value, sa.sql.ClauseElement) or hasattr(value, "__clause_element__")
+
+
 def _positive_int(value: Any, default: int) -> int:
     """``value`` as an int >= 1, or ``default`` when it is missing, not a
     whole number (``"abc"``, ``"2.5"``, ``True``) or below 1. Accepts the raw
@@ -577,32 +584,119 @@ class CRUDMixin(_SessionMixin):
         return cls.get(id) or abort(404, description=f"{cls.__name__} not found")
 
     @classmethod
-    def filter_one(cls: type[T], **filters: Any) -> T | None:
-        """First object matching ``column=value`` filters, or None."""
-        return cls._session().scalars(sa.select(cls).filter_by(**filters).limit(1)).first()
+    def _conditions(cls, criteria: tuple[Any, ...], filters: dict[str, Any], method: str) -> list[Any]:
+        """WHERE clauses from positional SQL conditions plus ``column=value``
+        keywords, with clear errors for anything else."""
+        cls._db()  # clear error first if the class isn't a db.Model
+        name = cls.__name__
+        for c in criteria:
+            if not _is_condition(c):
+                raise TypeError(
+                    f"{name}.{method}() takes SQL conditions such as "
+                    f"{name}.name == 'x' or column=value keywords, not "
+                    f"{type(c).__name__} {c!r:.40}. To look up by primary key, "
+                    f"use {name}.get(id)."
+                )
+        if filters:
+            attrs = sa.inspect(cls).attrs
+            unknown = [k for k in filters if k not in attrs]
+            if unknown:
+                raise TypeError(f"{name} has no attribute(s): {', '.join(unknown)}")
+        return [*criteria, *(getattr(cls, k) == v for k, v in filters.items())]
 
     @classmethod
-    def filter_all(cls: type[T], **filters: Any) -> list[T]:
-        """All objects matching ``column=value`` filters."""
-        return list(cls._session().scalars(sa.select(cls).filter_by(**filters)))
+    def _find_stmt(
+        cls,
+        criteria: tuple[Any, ...],
+        filters: dict[str, Any],
+        order_by: Any,
+        include_deleted: bool,
+        method: str,
+    ) -> sa.Select[Any]:
+        conditions = cls._conditions(criteria, filters, method)
+        stmt = sa.select(cls).where(*conditions)
+        if order_by is not None:
+            stmt = stmt.order_by(*cls._order_clauses(order_by))
+        if include_deleted:
+            stmt = stmt.execution_options(include_deleted=True)
+        return stmt
 
     @classmethod
-    def filter_and_count_all(cls, **filters: Any) -> int:
-        """Number of rows matching ``column=value`` filters (SQL ``COUNT``)."""
-        session = cls._session()
-        stmt = sa.select(sa.func.count()).select_from(cls).filter_by(**filters)
-        return session.scalar(stmt) or 0
+    def find(
+        cls: type[T],
+        *criteria: Any,
+        order_by: Any = None,
+        limit: int | None = None,
+        include_deleted: bool = False,
+        **filters: Any,
+    ) -> list[T]:
+        """Every object matching all the conditions.
+
+        Conditions are SQL expressions built from the model's columns, and
+        need no imports: ``User.age >= 18``, ``User.name.ilike("%ada%")``,
+        ``User.country.in_(["NG", "GH"])``, ``a | b`` (OR), ``~a`` (NOT).
+        Keyword arguments are exact-match ``column=value`` filters::
+
+            User.find(User.created_at >= since,
+                      User.name.ilike("%ada%") | User.email.ilike("%ada%"),
+                      is_active=True, order_by="-created_at", limit=50)
+
+        ``order_by`` works as in ``paginate()``: ``"name"``, ``"-name"``,
+        ``"a,-b"`` or column expressions. ``limit`` caps the number of rows.
+        """
+        stmt = cls._find_stmt(criteria, filters, order_by, include_deleted, "find")
+        if limit is not None:
+            stmt = stmt.limit(max(0, int(limit)))
+        return list(cls._session().execute(stmt).unique().scalars())
 
     @classmethod
-    def count_all(cls) -> int:
-        """Total number of rows (SQL ``COUNT``; rows are not loaded)."""
-        return cls.filter_and_count_all()
+    def find_one(
+        cls: type[T],
+        *criteria: Any,
+        order_by: Any = None,
+        include_deleted: bool = False,
+        **filters: Any,
+    ) -> T | None:
+        """First object matching all the conditions, or None. Takes the same
+        arguments as ``find()``."""
+        stmt = cls._find_stmt(criteria, filters, order_by, include_deleted, "find_one")
+        return cls._session().execute(stmt.limit(1)).unique().scalars().first()
 
     @classmethod
-    def exists(cls, **filters: Any) -> bool:
-        """Whether any row matches ``column=value`` filters."""
-        session = cls._session()
-        return bool(session.scalar(sa.select(sa.select(cls).filter_by(**filters).exists())))
+    def filter_one(cls: type[T], *criteria: Any, **filters: Any) -> T | None:
+        """Older name for ``find_one()``."""
+        return cls.find_one(*criteria, **filters)
+
+    @classmethod
+    def filter_all(cls: type[T], *criteria: Any, **filters: Any) -> list[T]:
+        """Older name for ``find()``."""
+        return cls.find(*criteria, **filters)
+
+    @classmethod
+    def filter_and_count_all(cls, *criteria: Any, include_deleted: bool = False, **filters: Any) -> int:
+        """Number of rows matching the conditions (SQL ``COUNT``; rows are not
+        loaded). Takes the same conditions as ``find()``."""
+        conditions = cls._conditions(criteria, filters, "filter_and_count_all")
+        stmt = sa.select(sa.func.count()).select_from(cls).where(*conditions)
+        if include_deleted:
+            stmt = stmt.execution_options(include_deleted=True)
+        return cls._session().scalar(stmt) or 0
+
+    @classmethod
+    def count_all(cls, *criteria: Any, include_deleted: bool = False, **filters: Any) -> int:
+        """Number of rows, or of rows matching the conditions (SQL ``COUNT``)."""
+        return cls.filter_and_count_all(*criteria, include_deleted=include_deleted, **filters)
+
+    @classmethod
+    def exists(cls, *criteria: Any, include_deleted: bool = False, **filters: Any) -> bool:
+        """Whether any row matches the conditions (SQL ``EXISTS``). Takes the
+        same conditions as ``find()``."""
+        conditions = cls._conditions(criteria, filters, "exists")
+        inner = sa.select(cls).where(*conditions)
+        stmt = sa.select(inner.exists())
+        if include_deleted:
+            stmt = stmt.execution_options(include_deleted=True)
+        return bool(cls._session().scalar(stmt))
 
     @classmethod
     def sortable_fields(cls) -> frozenset[str]:
@@ -642,9 +736,9 @@ class CRUDMixin(_SessionMixin):
     @classmethod
     def paginate(
         cls,
+        *criteria: Any,
         page: int | str | None = 1,
         per_page: int | str | None = _DEFAULT_PER_PAGE,
-        *,
         order_by: Any = None,
         query: sa.Select[Any] | None = None,
         include_deleted: bool = False,
@@ -652,7 +746,12 @@ class CRUDMixin(_SessionMixin):
         count: bool = True,
         **filters: Any,
     ) -> PaginationReturn:
-        """One page of objects.
+        """One page of the objects matching ``criteria`` and ``filters``
+        (the same conditions as ``find()``)::
+
+            User.paginate(User.name.ilike("%ada%") | User.email.ilike("%ada%"),
+                          is_active=True, page=request.args.get("page"),
+                          order_by=request.args.get("sort"))
 
         ``page`` and ``per_page`` may be passed straight from
         ``request.args``: missing, non-numeric or out-of-range values fall
@@ -677,12 +776,30 @@ class CRUDMixin(_SessionMixin):
                 tables); ``total`` and ``pages`` are then ``None`` but
                 ``has_next`` is still exact.
             **filters: Exact-match ``column=value`` filters, as in
-                ``filter_all()``.
+                ``find()``.
 
         Returns:
             ``{"items", "total", "pages", "page", "per_page", "has_next",
             "has_prev", "next_page", "prev_page"}``
         """
+        # 1.0 took page/per_page positionally: paginate(2, 20).
+        legacy: list[Any] = []
+        while criteria and len(legacy) < 2 and not _is_condition(criteria[0]) and (
+            criteria[0] is None or isinstance(criteria[0], (int, str))
+        ):
+            legacy.append(criteria[0])
+            criteria = criteria[1:]
+        if legacy:
+            warnings.warn(
+                "Passing page/per_page to paginate() by position is deprecated; "
+                "use paginate(page=..., per_page=...).",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            page = legacy[0]
+            if len(legacy) > 1:
+                per_page = legacy[1]
+
         page = min(_positive_int(page, 1), _MAX_PAGE)
         per_page = _positive_int(per_page, _DEFAULT_PER_PAGE)
         if max_per_page is not None:
@@ -699,11 +816,9 @@ class CRUDMixin(_SessionMixin):
             )
 
         mapper = sa.inspect(cls)
-        if filters:
-            unknown = [k for k in filters if k not in mapper.attrs]
-            if unknown:
-                raise TypeError(f"{cls.__name__} has no attribute(s): {', '.join(unknown)}")
-            stmt = stmt.where(*(getattr(cls, k) == v for k, v in filters.items()))
+        conditions = cls._conditions(criteria, filters, "paginate")
+        if conditions:
+            stmt = stmt.where(*conditions)
 
         if include_deleted:
             stmt = stmt.execution_options(include_deleted=True)

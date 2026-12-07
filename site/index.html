@@ -530,7 +530,7 @@ a.stat:hover { border-color: var(--accent); text-decoration: none; }
     <div class="feature"><h4>Safe serialisation</h4><p><code>to_dict()</code> never outputs a <code>hidden_column()</code>, limits relationship depth, never loops on <code>back_populates</code>, and can return JSON-ready values. <code>secret_column()</code> is hidden and protected at once.</p></div>
     <div class="feature"><h4>Efficient queries</h4><p>Counts and existence checks run in SQL. Pagination takes raw request values, filters and sorting, has a stable order so no row appears on two pages, and skips the <code>COUNT</code> when it can.</p></div>
     <div class="feature"><h4>Clean migrations</h4><p>Defaults are generated in Python, so Alembic never produces endless "alter column" diffs.</p></div>
-    <div class="feature"><h4>Typed</h4><p>Ships <code>py.typed</code>. <code>User.get()</code> returns <code>User | None</code>, <code>User.filter_all()</code> returns <code>list[User]</code>.</p></div>
+    <div class="feature"><h4>Typed</h4><p>Ships <code>py.typed</code>. <code>User.get()</code> returns <code>User | None</code>, <code>User.find()</code> returns <code>list[User]</code>.</p></div>
     <div class="feature"><h4>Uses your <code>db</code></h4><p>No global <code>SQLAlchemy()</code> is forced on you. Mix into your own <code>db.Model</code>, or use the bundled one.</p></div>
   </div>
 </section>
@@ -900,9 +900,9 @@ Post.get(post.id, include_deleted=True).restore()</code></pre></div>
     <thead><tr><th>Write</th><th>Read</th><th>Count / check</th></tr></thead>
     <tbody>
       <tr><td><a href="#api-create"><code>create()</code></a>, <a href="#create-or-abort"><code>create_or_abort()</code></a></td><td><a href="#api-get"><code>get()</code></a></td><td><a href="#api-count"><code>count_all()</code></a></td></tr>
-      <tr><td><a href="#api-save"><code>save()</code></a></td><td><a href="#api-get"><code>get_or_404()</code></a></td><td><a href="#api-count"><code>filter_and_count_all()</code></a></td></tr>
-      <tr><td><a href="#api-update"><code>update()</code></a></td><td><a href="#api-filter"><code>filter_one()</code></a></td><td><a href="#api-count"><code>exists()</code></a></td></tr>
-      <tr><td><a href="#api-delete"><code>delete()</code></a></td><td><a href="#api-filter"><code>filter_all()</code></a></td><td><a href="#api-paginate"><code>paginate()</code></a></td></tr>
+      <tr><td><a href="#api-save"><code>save()</code></a></td><td><a href="#api-get"><code>get_or_404()</code></a></td><td><a href="#api-filter"><code>filter_all()</code></a> &amp; co.</td></tr>
+      <tr><td><a href="#api-update"><code>update()</code></a></td><td><a href="#api-find"><code>find_one()</code></a></td><td><a href="#api-count"><code>exists()</code></a></td></tr>
+      <tr><td><a href="#api-delete"><code>delete()</code></a></td><td><a href="#api-find"><code>find()</code></a></td><td><a href="#api-paginate"><code>paginate()</code></a></td></tr>
       <tr><td><a href="#api-close"><code>close()</code></a></td><td><a href="#api-all"><code>all()</code></a>, <a href="#api-select"><code>select()</code></a></td><td></td></tr>
     </tbody>
   </table></div>
@@ -1209,24 +1209,45 @@ except IntegrityError:
     <tbody>
       <tr><td><code>Model.get(id)</code></td><td>object or <code>None</code></td><td>by primary key</td></tr>
       <tr><td><code>Model.get_or_404(id)</code></td><td>object, or HTTP 404</td><td>by primary key</td></tr>
+      <tr><td><code>Model.find(*conditions, **f)</code></td><td><code>list[Model]</code></td><td><code>WHERE …</code></td></tr>
+      <tr><td><code>Model.find_one(*conditions, **f)</code></td><td>first match or <code>None</code></td><td><code>LIMIT 1</code></td></tr>
+      <tr><td><code>Model.exists(*conditions, **f)</code></td><td><code>bool</code></td><td><code>EXISTS</code></td></tr>
+      <tr><td><code>Model.count_all(*conditions, **f)</code></td><td><code>int</code></td><td><code>COUNT</code></td></tr>
+      <tr><td><code>Model.paginate(*conditions, page=, per_page=, order_by=, **f)</code></td><td><code>PaginationReturn</code></td><td><code>LIMIT/OFFSET</code> + <code>COUNT</code> (skipped on the last page)</td></tr>
       <tr><td><code>Model.all()</code></td><td><code>list[Model]</code></td><td><code>SELECT</code></td></tr>
-      <tr><td><code>Model.filter_one(**f)</code></td><td>first match or <code>None</code></td><td><code>LIMIT 1</code></td></tr>
-      <tr><td><code>Model.filter_all(**f)</code></td><td><code>list[Model]</code></td><td><code>WHERE …</code></td></tr>
-      <tr><td><code>Model.exists(**f)</code></td><td><code>bool</code></td><td><code>EXISTS</code></td></tr>
-      <tr><td><code>Model.count_all()</code></td><td><code>int</code></td><td><code>COUNT</code></td></tr>
-      <tr><td><code>Model.filter_and_count_all(**f)</code></td><td><code>int</code></td><td><code>COUNT … WHERE</code></td></tr>
-      <tr><td><code>Model.paginate(page, per_page, order_by=, query=, **filters)</code></td><td><code>PaginationReturn</code></td><td><code>LIMIT/OFFSET</code> + <code>COUNT</code> (skipped on the last page)</td></tr>
       <tr><td><code>Model.select()</code></td><td><code>Select</code> to build on</td><td>none until run</td></tr>
     </tbody>
   </table></div>
-  <p>Filters are exact-match <code>column=value</code> pairs, combined with AND:</p>
-  <div class="code"><pre><code class="language-python">User.filter_all(country="NG", is_active=True)
-User.filter_one(email="ada@example.com")
+  <p>Every query method takes the same arguments. Keyword arguments are exact-match <code>column=value</code> filters, combined with AND:</p>
+  <div class="code"><pre><code class="language-python">User.find(country="NG", is_active=True)
+User.find_one(email="ada@example.com")
 User.exists(email="ada@example.com")          # no rows loaded
-User.filter_and_count_all(country="NG")      # no rows loaded
+User.count_all(country="NG")                  # no rows loaded
 
 User.get(None), User.get("")                  # None, no query</code></pre></div>
-  <p>Counts and existence checks run in the database, so they never load rows into Python.</p>
+  <p>Counts and existence checks run in the database, so they never load rows into Python. <code>filter_all()</code>, <code>filter_one()</code> and <code>filter_and_count_all()</code> are older names for <code>find()</code>, <code>find_one()</code> and <code>count_all()</code>, and take the same arguments.</p>
+  <h3 id="conditions">Ranges, LIKE, IN and OR</h3>
+  <p>For anything beyond equality, pass conditions built from the model's columns. They are SQLAlchemy expressions, but you don't need to import anything:</p>
+  <div class="code"><pre><code class="language-python">User.find(
+    User.created_at &gt;= since,
+    User.name.ilike("%ada%") | User.email.ilike("%ada%"),
+    is_active=True,
+    order_by="-created_at",
+    limit=50,
+)</code></pre></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Want</th><th>Write</th></tr></thead>
+    <tbody>
+      <tr><td>comparison, range</td><td><code>User.age &gt;= 18</code>, <code>User.age.between(18, 65)</code>, <code>User.name != "x"</code></td></tr>
+      <tr><td>LIKE</td><td><code>User.name.ilike("%ada%")</code>, <code>User.email.endswith("@x.io")</code>, <code>User.name.contains("ad")</code></td></tr>
+      <tr><td>IN</td><td><code>User.country.in_(["NG", "GH"])</code>, <code>User.country.not_in([...])</code></td></tr>
+      <tr><td>NULL</td><td><code>User.last_login.is_(None)</code>, <code>User.last_login.is_not(None)</code></td></tr>
+      <tr><td>boolean column</td><td><code>User.is_admin</code>, <code>~User.is_admin</code></td></tr>
+      <tr><td>OR / AND / NOT</td><td><code>a | b</code>, <code>a &amp; b</code>, <code>~a</code></td></tr>
+    </tbody>
+  </table></div>
+  <div class="callout note"><strong class="t">Parentheses around comparisons</strong><p>In Python, <code>|</code> and <code>&amp;</code> bind tighter than <code>==</code>, <code>&lt;</code> and <code>&gt;</code>. Write <code>(User.age &lt; 18) | (User.age &gt; 65)</code>, not <code>User.age &lt; 18 | User.age &gt; 65</code>. Method calls such as <code>.ilike()</code> need no parentheses.</p></div>
+  <p><code>find()</code> and <code>find_one()</code> take <code>order_by</code> as described under <a href="#pagination">Pagination</a> (<code>"name"</code>, <code>"-name"</code>, <code>"a,-b"</code> or expressions). Every query method takes <code>include_deleted=True</code> on <a href="#soft-delete">soft-delete</a> models. Passing something that isn't a condition, such as <code>User.find(user_id)</code>, raises a <code>TypeError</code> that points you to <code>User.get(id)</code>.</p>
 </section>
 
 <section class="doc" id="pagination" data-group="Guides">
@@ -1239,10 +1260,11 @@ User.get(None), User.get("")                  # None, no query</code></pre></div
   <div class="code"><pre><code class="language-python">@app.get("/users")
 def list_users():
     page = User.paginate(
+        User.name.ilike(f"%{request.args.get('q', '')}%"),   # conditions, as in find()
+        is_active=True,                                      # column=value filters
         page=request.args.get("page"),
         per_page=request.args.get("per_page"),
         order_by=request.args.get("sort"),   # "name", "-created_at", "name,-created_at"
-        is_active=True,                      # column=value filters
     )
     page["items"] = [u.to_dict(json_safe=True) for u in page["items"]]
     return jsonify(page)</code></pre></div>
@@ -1250,32 +1272,33 @@ def list_users():
     <li><strong>Request values are safe to pass.</strong> <code>page</code> and <code>per_page</code> accept the raw strings. A missing, non-numeric or out-of-range value falls back to page 1 and 10 per page, and <code>per_page</code> is capped at <code>max_per_page</code> (default 100, <code>None</code> for no cap). A page past the end returns an empty <code>items</code> list, and its <code>prev_page</code> points at the last page.</li>
     <li><strong>Sorting.</strong> <code>order_by</code> takes column names (prefix <code>-</code> for descending, comma-separate several) or SQLAlchemy expressions such as <code>User.name.desc()</code>. An unknown or <a href="#hidden-fields">hidden</a> name raises <code>InvalidSortError</code> (400, JSON body), so a client can't sort on <code>password_hash</code> to guess its values. <code>User.sortable_fields()</code> lists the accepted names.</li>
     <li><strong>Stable order.</strong> The primary key is always the last sort key, so a row never appears on two pages, even when many rows share a sort value. With no <code>order_by</code>, rows are ordered by <code>created_at</code> (when present), then primary key.</li>
-    <li><strong>Filters.</strong> Keyword arguments are exact-match <code>column=value</code> filters, as in <code>filter_all()</code>. For anything else, pass <code>query=</code> (below).</li>
+    <li><strong>Filters.</strong> <code>paginate()</code> takes the same <a href="#conditions">conditions and <code>column=value</code> filters</a> as <code>find()</code>. <code>page</code> and <code>per_page</code> are keyword arguments. Passing them by position, as in 1.0, still works but is deprecated.</li>
     <li><strong>Soft delete.</strong> Deleted rows are hidden. Use <code>include_deleted=True</code> to include them, for example in an admin view.</li>
     <li><strong>Fewer queries.</strong> On the last page, <code>total</code> is computed from the rows already fetched, so no <code>COUNT</code> runs. <code>count=False</code> skips the <code>COUNT</code> on every page, which helps on large tables. <code>total</code> and <code>pages</code> are then <code>None</code>, but <code>has_next</code> is still exact.</li>
     <li>The return value is a plain dict, typed as <a href="#api-paginationreturn"><code>PaginationReturn</code></a>, so you can replace <code>items</code> before returning it.</li>
   </ul>
   <h3>Paginating a custom query</h3>
-  <p>For ranges, joins, <code>OR</code> or eager loading, build the statement with <a href="#custom-queries"><code>select()</code></a> and pass it as <code>query=</code>. Filters, sorting, the page metadata and soft-delete handling all still apply:</p>
-  <div class="code"><pre><code class="language-python">stmt = User.select().where(User.created_at &gt;= since).options(selectinload(User.posts))
-page = User.paginate(query=stmt, page=request.args.get("page"), order_by="-created_at")</code></pre></div>
+  <p>For joins or eager loading, build the statement with <a href="#custom-queries"><code>select()</code></a> and pass it as <code>query=</code>. Conditions, filters, sorting, the page metadata and soft-delete handling all still apply:</p>
+  <div class="code"><pre><code class="language-python">stmt = User.select().options(selectinload(User.posts))
+page = User.paginate(User.created_at &gt;= since, query=stmt, page=request.args.get("page"))</code></pre></div>
   <p>If you give <code>order_by</code>, it replaces any <code>ORDER BY</code> already on <code>query</code>.</p>
 </section>
 
 <section class="doc" id="custom-queries" data-group="Guides">
   <span class="eyebrow">Guide · Queries</span>
   <h2><a class="anchor" href="#custom-queries">Custom queries</a></h2>
-  <p>For ranges, joins, <code>OR</code>, <code>LIKE</code> and custom ordering, start from <code>Model.select()</code> and use SQLAlchemy directly. Soft-deleted rows are still hidden.</p>
-  <div class="code"><pre><code class="language-python">from sqlalchemy import or_
+  <p>Most queries only need <a href="#conditions"><code>find()</code> with conditions</a>. For joins, eager loading, grouping or anything else <code>find()</code> can't express, start from <code>Model.select()</code> and use SQLAlchemy directly. Soft-deleted rows are still hidden.</p>
+  <div class="code"><pre><code class="language-python">from sqlalchemy.orm import selectinload
 
 stmt = (
     User.select()
-    .where(User.created_at &gt;= since)
-    .where(or_(User.name.ilike("%ada%"), User.email.ilike("%ada%")))
-    .order_by(User.name)
+    .join(User.posts)
+    .where(Post.published_at &gt;= since)
+    .options(selectinload(User.posts))
+    .distinct()
 )
 users = db.session.scalars(stmt).all()
-page = User.paginate(query=stmt, page=1, per_page=20)</code></pre></div>
+page = User.paginate(query=stmt, page=request.args.get("page"))   # paginate any select(User)</code></pre></div>
   <p><code>Model.select(include_deleted=True)</code> returns the same statement with soft-deleted rows included.</p>
 </section>
 
@@ -1524,7 +1547,7 @@ data = [a.to_dict() for a in authors]   # no extra queries for books</code></pre
   <h2><a class="anchor" href="#soft-delete">Soft delete</a></h2>
   <p>Soft-deleted rows can be restored, audited, or kept to satisfy foreign keys. Most implementations only filter their own helper methods, so a single raw query leaks deleted data. This mixin hooks into the SQLAlchemy session instead, so deleted rows are left out of <strong>every ORM query</strong> on the model.</p>
   <div class="code"><pre><code class="language-python">Post.all()                               # hidden
-Post.get(id), Post.filter_one(...)       # hidden
+Post.get(id), Post.find(...)            # hidden
 Post.count_all(), Post.exists(...)       # hidden
 Post.query.filter_by(...).all()          # hidden
 db.session.scalars(db.select(Post))      # hidden
@@ -1966,29 +1989,29 @@ def countries():
       <div class="api-sig"><span class="kind">classmethod</span><span class="name">all()</span><span class="ret">→ list[T]</span></div>
       <div class="api-body"><p>Every live row. Prefer <code>paginate()</code> for tables that grow.</p></div>
     </div>
-    <div class="api" id="api-filter">
-      <div class="api-sig"><span class="kind">classmethod</span><span class="name">filter_one(**filters)</span><span class="ret">→ T | None</span></div>
-      <div class="api-body"><p>First row matching all <code>column=value</code> pairs (<code>LIMIT 1</code>).</p></div>
+    <div class="api" id="api-find">
+      <div class="api-sig"><span class="kind">classmethod</span><span class="name">find(*conditions, order_by=None, limit=None, include_deleted=False, **filters)</span><span class="ret">→ list[T]</span></div>
+      <div class="api-body"><p>All rows matching every condition and <code>column=value</code> filter. Conditions are column expressions such as <code>User.age &gt;= 18</code>, <code>User.name.ilike("%a%")</code> or <code>a | b</code>; see <a href="#conditions">Ranges, LIKE, IN and OR</a>. <code>order_by</code> works as in <code>paginate()</code>. Raises <code>TypeError</code> for an argument that isn't a condition, such as an id.</p></div>
     </div>
     <div class="api">
-      <div class="api-sig"><span class="kind">classmethod</span><span class="name">filter_all(**filters)</span><span class="ret">→ list[T]</span></div>
-      <div class="api-body"><p>All rows matching all <code>column=value</code> pairs.</p></div>
+      <div class="api-sig"><span class="kind">classmethod</span><span class="name">find_one(*conditions, order_by=None, include_deleted=False, **filters)</span><span class="ret">→ T | None</span></div>
+      <div class="api-body"><p>First matching row (<code>LIMIT 1</code>), or <code>None</code>.</p></div>
     </div>
     <div class="api" id="api-count">
-      <div class="api-sig"><span class="kind">classmethod</span><span class="name">count_all()</span><span class="ret">→ int</span></div>
-      <div class="api-body"><p>Number of live rows, computed with SQL <code>COUNT</code>.</p></div>
+      <div class="api-sig"><span class="kind">classmethod</span><span class="name">count_all(*conditions, include_deleted=False, **filters)</span><span class="ret">→ int</span></div>
+      <div class="api-body"><p>Number of rows, or of matching rows, computed with SQL <code>COUNT</code>.</p></div>
     </div>
     <div class="api">
-      <div class="api-sig"><span class="kind">classmethod</span><span class="name">filter_and_count_all(**filters)</span><span class="ret">→ int</span></div>
-      <div class="api-body"><p>Number of rows matching the filters, with SQL <code>COUNT</code>.</p></div>
-    </div>
-    <div class="api">
-      <div class="api-sig"><span class="kind">classmethod</span><span class="name">exists(**filters)</span><span class="ret">→ bool</span></div>
+      <div class="api-sig"><span class="kind">classmethod</span><span class="name">exists(*conditions, include_deleted=False, **filters)</span><span class="ret">→ bool</span></div>
       <div class="api-body"><p>Whether any row matches, with SQL <code>EXISTS</code>.</p></div>
     </div>
+    <div class="api" id="api-filter">
+      <div class="api-sig"><span class="kind">classmethod</span><span class="name">filter_all() · filter_one() · filter_and_count_all()</span></div>
+      <div class="api-body"><p>Older names for <code>find()</code>, <code>find_one()</code> and <code>count_all()</code>. They take the same arguments.</p></div>
+    </div>
     <div class="api" id="api-paginate">
-      <div class="api-sig"><span class="kind">classmethod</span><span class="name">paginate(page=1, per_page=10, *, order_by=None, query=None, include_deleted=False, max_per_page=100, count=True, **filters)</span><span class="ret">→ PaginationReturn</span></div>
-      <div class="api-body"><p>One page of objects. <code>page</code>/<code>per_page</code> accept raw <code>request.args</code> strings; invalid values fall back to 1 and 10, and <code>per_page</code> is capped at <code>max_per_page</code>. <code>order_by</code> takes <code>"name"</code>, <code>"-name"</code>, <code>"a,-b"</code> or column expressions, and raises <code>InvalidSortError</code> (400) for unknown or hidden names. The primary key is always the final tie-breaker. <code>query</code> is a <code>select(Model)</code> to paginate instead of the whole table. <code>**filters</code> are exact-match. <code>count=False</code> skips the <code>COUNT</code>. Out-of-range pages return empty <code>items</code>. See <a href="#pagination">Pagination</a>.</p></div>
+      <div class="api-sig"><span class="kind">classmethod</span><span class="name">paginate(*conditions, page=1, per_page=10, order_by=None, query=None, include_deleted=False, max_per_page=100, count=True, **filters)</span><span class="ret">→ PaginationReturn</span></div>
+      <div class="api-body"><p>One page of objects. <code>page</code>/<code>per_page</code> accept raw <code>request.args</code> strings; invalid values fall back to 1 and 10, and <code>per_page</code> is capped at <code>max_per_page</code>. <code>order_by</code> takes <code>"name"</code>, <code>"-name"</code>, <code>"a,-b"</code> or column expressions, and raises <code>InvalidSortError</code> (400) for unknown or hidden names. The primary key is always the final tie-breaker. Conditions and <code>**filters</code> work as in <code>find()</code>. <code>query</code> is a <code>select(Model)</code> to paginate instead of the whole table. <code>count=False</code> skips the <code>COUNT</code>. Out-of-range pages return empty <code>items</code>. See <a href="#pagination">Pagination</a>.</p></div>
     </div>
     <div class="api" id="api-sortable-fields">
       <div class="api-sig"><span class="kind">classmethod</span><span class="name">sortable_fields()</span><span class="ret">→ frozenset[str]</span></div>
@@ -2357,7 +2380,7 @@ def countries():
   const $ = id => document.getElementById(id);
   const out = { code: $('b-code'), schema: $('b-schema'), methods: $('b-methods') };
   const CRUD = ['create()', 'create_or_abort()', 'save()', 'update()', 'delete()', 'get()', 'get_or_404()', 'all()',
-    'filter_one()', 'filter_all()', 'exists()', 'count_all()', 'filter_and_count_all()', 'paginate()', 'sortable_fields()', 'select()'];
+    'find()', 'find_one()', 'exists()', 'count_all()', 'paginate()', 'sortable_fields()', 'select()'];
   function build() {
     const pk = document.querySelector('input[name="pk"]:checked').value;
     const ts = $('f-ts').checked, crud = $('f-crud').checked, ser = $('f-ser').checked, soft = $('f-soft').checked;

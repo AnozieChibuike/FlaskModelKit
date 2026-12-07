@@ -91,13 +91,15 @@ def list_posts():
 ## Queries
 
 - `Model.get(id)` returns the object or `None`, and `Model.get_or_404(id)` aborts with 404.
-- `filter_one(**f)` and `filter_all(**f)` take exact-match `column=value` pairs, combined with AND.
-- `exists(**f)`, `count_all()` and `filter_and_count_all(**f)` run in SQL. Use them instead of `len(Model.all())`.
+- `find(*conditions, order_by=, limit=, **f)` returns a list; `find_one(...)` returns the first match or `None`. Keywords are exact-match `column=value` pairs; positional conditions are column expressions: `User.age >= 18`, `User.name.ilike("%a%")`, `User.country.in_([...])`, `a | b` (OR), `~a` (NOT). No `or_`/`and_` imports needed. Parenthesise comparisons combined with `|`/`&`.
+- `find()` is not a primary-key lookup: use `Model.get(id)`.
+- `exists(...)` and `count_all(...)` take the same arguments and run in SQL. Use them instead of `len(Model.find(...))`.
+- `filter_all`/`filter_one`/`filter_and_count_all` are older names; write `find`/`find_one`/`count_all` in new code.
 - `paginate()` accepts raw `request.args` values for `page`/`per_page` (bad values fall back to 1 and 10; `per_page` is capped at `max_per_page=100`). Don't parse or validate them yourself.
-- `paginate(order_by="name,-created_at", **filters)` sorts and filters. An unknown or hidden sort field raises `InvalidSortError` (400 JSON), so `request.args.get("sort")` can be passed directly. Never build `order_by` with `sa.text()` from request data.
-- For ranges, `OR`, `LIKE` or joins, pass `query=Model.select().where(...)` to `paginate()`. Don't use `db.paginate`.
+- `paginate(*conditions, page=..., per_page=..., order_by="name,-created_at", **f)` takes the same conditions as `find()`. Always pass `page`/`per_page` as keywords. An unknown or hidden sort field raises `InvalidSortError` (400 JSON), so `request.args.get("sort")` can be passed directly. Never build `order_by` with `sa.text()` from request data.
+- For joins or eager loading, pass `query=Model.select()...` to `paginate()`. Don't use `db.paginate`.
 - Returns `{"items", "total", "pages", "page", "per_page", "has_next", "has_prev", "next_page", "prev_page"}`. `count=False` skips the `COUNT` (`total`/`pages` become `None`).
-- For ranges, `OR`, `LIKE` or joins, start from `Model.select()` and run it with `db.session.scalars(stmt)`.
+- Only for joins, grouping or eager loading, start from `Model.select()` and run it with `db.session.scalars(stmt)`.
 
 ## Soft delete (`SoftDeleteMixin`)
 

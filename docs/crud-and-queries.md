@@ -112,22 +112,49 @@ except IntegrityError:
 |---|---|
 | `Model.get(id)` | object or `None` |
 | `Model.get_or_404(id)` | object, or aborts the request with 404 |
+| `Model.find(*conditions, **filters)` | `list[Model]` |
+| `Model.find_one(*conditions, **filters)` | first match or `None` |
+| `Model.exists(*conditions, **filters)` | `bool` (SQL `EXISTS`) |
+| `Model.count_all(*conditions, **filters)` | `int` (SQL `COUNT`) |
+| `Model.paginate(*conditions, page=, per_page=, order_by=, **filters)` | dict, see below |
 | `Model.all()` | `list[Model]` |
-| `Model.filter_one(**filters)` | first match or `None` |
-| `Model.filter_all(**filters)` | `list[Model]` |
-| `Model.exists(**filters)` | `bool` (SQL `EXISTS`) |
-| `Model.count_all()` | `int` (SQL `COUNT`) |
-| `Model.filter_and_count_all(**filters)` | `int` (SQL `COUNT`) |
-| `Model.paginate(page, per_page, order_by=, query=, **filters)` | dict, see below |
 | `Model.select()` | a SQLAlchemy `Select` to build on |
 
-Filters are exact-match `column=value` pairs:
+Every query method takes the same arguments. Keyword arguments are exact-match `column=value` filters, combined with AND:
 
 ```python
-User.filter_all(country="NG", is_active=True)
+User.find(country="NG", is_active=True)
+User.count_all(country="NG")
 ```
 
-Counts and existence checks run in the database, so they don't load any rows.
+Counts and existence checks run in the database, so they don't load any rows. `filter_all()`, `filter_one()` and `filter_and_count_all()` are older names for `find()`, `find_one()` and `count_all()`.
+
+### Ranges, LIKE, IN and OR
+
+For anything beyond equality, pass conditions built from the model's columns. No imports needed:
+
+```python
+User.find(
+    User.created_at >= since,
+    User.name.ilike("%ada%") | User.email.ilike("%ada%"),
+    is_active=True,
+    order_by="-created_at",
+    limit=50,
+)
+```
+
+| Want | Write |
+|---|---|
+| comparison, range | `User.age >= 18`, `User.age.between(18, 65)` |
+| LIKE | `User.name.ilike("%ada%")`, `User.email.endswith("@x.io")` |
+| IN | `User.country.in_(["NG", "GH"])` |
+| NULL | `User.last_login.is_(None)` |
+| boolean column | `User.is_admin`, `~User.is_admin` |
+| OR / AND / NOT | `a \| b`, `a & b`, `~a` |
+
+Wrap comparisons in parentheses when combining them: `(User.age < 18) | (User.age > 65)`. Python's `|` binds tighter than `<`.
+
+`order_by` works as in `paginate()` below. Every query method takes `include_deleted=True` on soft-delete models. `User.find(user_id)` raises a `TypeError` pointing you to `User.get(id)`.
 
 ### Pagination
 
@@ -143,10 +170,11 @@ Pass the query string straight in:
 @app.get("/users")
 def list_users():
     page = User.paginate(
+        User.name.ilike(f"%{request.args.get('q', '')}%"),   # conditions, as in find()
+        is_active=True,                                      # column=value filters
         page=request.args.get("page"),
         per_page=request.args.get("per_page"),
         order_by=request.args.get("sort"),   # "name", "-created_at", "name,-created_at"
-        is_active=True,                      # column=value filters
     )
     page["items"] = [u.to_dict(json_safe=True) for u in page["items"]]
     return jsonify(page)
@@ -155,31 +183,29 @@ def list_users():
 - **Request values are safe to pass.** `page` and `per_page` accept raw strings. Missing, non-numeric or out-of-range values fall back to page 1 and 10 per page. `per_page` is capped at `max_per_page` (default 100, `None` for no cap). A page past the end returns an empty `items` list, and its `prev_page` points at the last page.
 - **Sorting.** `order_by` takes column names (prefix `-` for descending, comma-separate several) or expressions such as `User.name.desc()`. An unknown or hidden name raises `InvalidSortError` (400, with a JSON body), so clients can't sort on `password_hash` to infer its values. `User.sortable_fields()` lists the accepted names.
 - **Stable order.** The primary key is always the last sort key, so a row never appears on two pages. Without `order_by`, rows are ordered by `created_at` (when present), then primary key.
-- **Filters.** Keyword arguments are exact-match `column=value` filters, as in `filter_all()`.
+- **Filters.** `paginate()` takes the same conditions and `column=value` filters as `find()`. `page` and `per_page` are keyword arguments. Passing them by position, as in 1.0, still works but is deprecated.
 - **Soft delete.** Deleted rows are hidden. Use `include_deleted=True` to include them.
 - **Fewer queries.** On the last page `total` is computed from the fetched rows, so no `COUNT` runs. `count=False` skips the `COUNT` on every page. `total` and `pages` are then `None`, but `has_next` is still exact.
 
-For ranges, joins, `OR` or eager loading, pass a statement built with `select()` as `query=`. Filters, sorting and the page metadata still apply, and an `order_by` replaces the statement's own `ORDER BY`:
+For joins or eager loading, pass a statement built with `select()` as `query=`. Conditions, filters, sorting and the page metadata still apply, and an `order_by` replaces the statement's own `ORDER BY`:
 
 ```python
-stmt = User.select().where(User.created_at >= since).options(selectinload(User.posts))
-page = User.paginate(query=stmt, page=request.args.get("page"), order_by="-created_at")
+stmt = User.select().options(selectinload(User.posts))
+page = User.paginate(User.created_at >= since, query=stmt, page=request.args.get("page"))
 ```
 
 ### Anything more complex
 
-For ranges, joins, `OR` and custom ordering, start from `Model.select()` and use SQLAlchemy directly:
+For joins, eager loading or grouping, start from `Model.select()` and use SQLAlchemy directly. You can still paginate it with `query=`:
 
 ```python
-stmt = (
-    User.select()
-    .where(User.created_at >= since, User.email.like("%@example.com"))
-    .order_by(User.name)
-)
+from sqlalchemy.orm import selectinload
+
+stmt = User.select().join(User.posts).where(Post.published_at >= since).distinct()
 users = db.session.scalars(stmt).all()
-page = User.paginate(query=stmt, page=1, per_page=20)
+page = User.paginate(query=stmt.options(selectinload(User.posts)), page=request.args.get("page"))
 ```
 
 ## Typing
 
-Class methods are typed against your model, so editors and type checkers know that `User.get(...)` returns `User | None` and that `User.filter_all(...)` returns `list[User]`.
+Class methods are typed against your model, so editors and type checkers know that `User.get(...)` returns `User | None` and that `User.find(...)` returns `list[User]`.

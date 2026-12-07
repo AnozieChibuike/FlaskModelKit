@@ -20,7 +20,7 @@ Most soft-delete implementations only filter their own helper methods, so one ra
 
 ```python
 Post.all()                               # hidden
-Post.get(id), Post.filter_one(...)       # hidden
+Post.get(id), Post.find(...)            # hidden
 Post.count_all(), Post.exists(...)       # hidden
 Post.query.filter_by(...).all()          # hidden
 db.session.scalars(db.select(Post))      # hidden
