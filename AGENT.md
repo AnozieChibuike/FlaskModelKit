@@ -93,6 +93,7 @@ def list_posts():
 - `Model.get(id)` returns the object or `None`, and `Model.get_or_404(id)` aborts with 404.
 - `find(*conditions, order_by=, limit=, **f)` returns a list; `find_one(...)` returns the first match or `None`. Keywords are exact-match `column=value` pairs; positional conditions are column expressions: `User.age >= 18`, `User.name.ilike("%a%")`, `User.country.in_([...])`, `a | b` (OR), `~a` (NOT). No `or_`/`and_` imports needed. Parenthesise comparisons combined with `|`/`&`.
 - `find()` is not a primary-key lookup: use `Model.get(id)`.
+- Search boxes: one condition per word, `Model.a.icontains(w, autoescape=True) | Model.b.icontains(w, autoescape=True)`, passed to `find()`/`paginate()`. Always `autoescape=True`. Never search hidden columns (password hashes, tokens).
 - `exists(...)` and `count_all(...)` take the same arguments and run in SQL. Use them instead of `len(Model.find(...))`.
 - `filter_all`/`filter_one`/`filter_and_count_all` are older names; write `find`/`find_one`/`count_all` in new code.
 - `paginate()` accepts raw `request.args` values for `page`/`per_page` (bad values fall back to 1 and 10; `per_page` is capped at `max_per_page=100`). Don't parse or validate them yourself.

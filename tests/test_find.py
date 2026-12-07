@@ -96,6 +96,24 @@ def test_paginate_takes_conditions(people):
     assert page["total"] == 3 and page["next_page"] == 2
 
 
+def search(q):
+    """The search recipe from the docs."""
+    words = q[:100].split()[:10]
+    return [Customer.name.icontains(w, autoescape=True) | Customer.email.icontains(w, autoescape=True) for w in words]
+
+
+def test_search_recipe(app):
+    for name, email in [("Ada Obi", "ada@lagos.ng"), ("Bob", "bob@x.io"), ("50% Off", "deals@x.io"), ("500 Off", "x@x.io")]:
+        Customer.create(name=name, email=email, password_hash="h")
+    found = lambda q: sorted(c.name for c in Customer.paginate(*search(q))["items"])  # noqa: E731
+    assert found("ADA") == ["Ada Obi"]
+    assert found("ada lagos") == ["Ada Obi"]          # each word matches some field
+    assert found("ada bob") == []                     # every word must match
+    assert found("50%") == ["50% Off"]                # % is literal, not a wildcard
+    assert found("5_0") == []                         # _ is literal too
+    assert len(found("   ")) == 4                     # empty search lists everything
+
+
 def test_paginate_positional_page_is_deprecated(people):
     with pytest.warns(DeprecationWarning, match="by position"):
         page = Author.paginate(2, 2)

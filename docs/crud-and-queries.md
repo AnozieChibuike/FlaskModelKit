@@ -156,6 +156,30 @@ Wrap comparisons in parentheses when combining them: `(User.age < 18) | (User.ag
 
 `order_by` works as in `paginate()` below. Every query method takes `include_deleted=True` on soft-delete models. `User.find(user_id)` raises a `TypeError` pointing you to `User.get(id)`.
 
+### Search
+
+There is no built-in search, because `find()` and `paginate()` already cover it. This recipe handles a `?q=` search box: every word must appear in at least one of the fields, case-insensitively:
+
+```python
+@app.get("/users")
+def list_users():
+    words = request.args.get("q", "")[:100].split()[:10]   # bound the input
+    conditions = [
+        User.name.icontains(w, autoescape=True) | User.email.icontains(w, autoescape=True)
+        for w in words
+    ]
+    page = User.paginate(*conditions, page=request.args.get("page"),
+                         order_by=request.args.get("sort"))
+    page["items"] = [u.to_dict(json_safe=True) for u in page["items"]]
+    return jsonify(page)
+```
+
+- **Keep `autoescape=True`.** Without it, a `%` or `_` typed by the user acts as a wildcard instead of being matched literally.
+- An empty `q` produces no conditions, so it lists everything.
+- **Search only public columns.** Never search a hidden column such as `password_hash` or an API token: which rows match would reveal its contents, one character at a time.
+- For prefix matching, use `.istartswith(w, autoescape=True)`. Unlike a substring match, it can use an index on `lower(column)`, where your database supports one.
+- A substring search (`LIKE '%word%'`) scans the whole table and has no relevance ranking. That is fine for thousands of rows. For large tables, use your database's full-text search (PostgreSQL `tsvector`, MySQL `FULLTEXT`) or a search service, and pass its condition to `find()`/`paginate()` the same way.
+
 ### Pagination
 
 ```python
