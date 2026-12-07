@@ -1,5 +1,36 @@
 # Changelog
 
+## flask-modelkit 1.1.0
+
+### Added
+
+- `paginate()` is now usable straight from a view:
+  - `page` and `per_page` accept raw `request.args` strings. Missing,
+    non-numeric and out-of-range values fall back to page 1 and 10 per page.
+  - `per_page` is capped by `max_per_page` (default 100, `None` for no cap).
+  - `order_by=` takes `"name"`, `"-name"`, `"name,-created_at"`, column
+    expressions or a list. Unknown or hidden fields raise the new
+    `InvalidSortError` (400, JSON body). The primary key is always the final
+    tie-breaker.
+  - `**filters` for exact-match `column=value` filters.
+  - `query=` paginates a custom `select(Model)` statement.
+  - `include_deleted=` includes soft-deleted rows.
+  - `count=False` skips the `COUNT` query.
+- `has_next`, `has_prev`, `next_page` and `prev_page` in the result.
+- `Model.sortable_fields()`.
+
+### Changed
+
+- `per_page` is capped at 100 by default. Pass `max_per_page=None` for the
+  old behaviour.
+- `paginate()` no longer runs a `COUNT` query when the page it fetched is the
+  last one.
+- `PaginationReturn.total` and `.pages` are typed `int | None` (`None` only
+  with `count=False`).
+- A page number past the end gets a `prev_page` that points at the last page.
+- `paginate()` no longer goes through `db.paginate()`. An `include_deleted`
+  option on `query=` now also applies to the `COUNT`.
+
 ## flask-modelkit 1.0.0
 
 First release under the new name. This package continues

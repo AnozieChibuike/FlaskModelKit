@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "flask-modelkit"
-version = "1.0.0"
+version = "1.1.0"
 description = "Composable model mixins for Flask-SQLAlchemy: UUID keys, UTC timestamps, soft delete, safe writes from request data, hidden and protected fields, and typed CRUD helpers."
 authors = ["AnozieChibuike <chibuikeanozie0@gmail.com>"]
 license = "MIT"

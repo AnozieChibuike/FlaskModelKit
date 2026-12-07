@@ -118,7 +118,7 @@ except IntegrityError:
 | `Model.exists(**filters)` | `bool` (SQL `EXISTS`) |
 | `Model.count_all()` | `int` (SQL `COUNT`) |
 | `Model.filter_and_count_all(**filters)` | `int` (SQL `COUNT`) |
-| `Model.paginate(page=1, per_page=10)` | dict, see below |
+| `Model.paginate(page, per_page, order_by=, query=, **filters)` | dict, see below |
 | `Model.select()` | a SQLAlchemy `Select` to build on |
 
 Filters are exact-match `column=value` pairs:
@@ -133,10 +133,38 @@ Counts and existence checks run in the database, so they don't load any rows.
 
 ```python
 User.paginate(page=2, per_page=20)
-# {"items": [<User>, ...], "total": 135, "pages": 7, "page": 2, "per_page": 20}
+# {"items": [<User>, ...], "total": 135, "pages": 7, "page": 2, "per_page": 20,
+#  "has_next": True, "has_prev": True, "next_page": 3, "prev_page": 1}
 ```
 
-Results are ordered by `created_at`, then by primary key, so the same row never appears on two pages. Models without timestamps are ordered by primary key. An out-of-range page returns an empty `items` list rather than an error.
+Pass the query string straight in:
+
+```python
+@app.get("/users")
+def list_users():
+    page = User.paginate(
+        page=request.args.get("page"),
+        per_page=request.args.get("per_page"),
+        order_by=request.args.get("sort"),   # "name", "-created_at", "name,-created_at"
+        is_active=True,                      # column=value filters
+    )
+    page["items"] = [u.to_dict(json_safe=True) for u in page["items"]]
+    return jsonify(page)
+```
+
+- **Request values are safe to pass.** `page` and `per_page` accept raw strings. Missing, non-numeric or out-of-range values fall back to page 1 and 10 per page. `per_page` is capped at `max_per_page` (default 100, `None` for no cap). A page past the end returns an empty `items` list, and its `prev_page` points at the last page.
+- **Sorting.** `order_by` takes column names (prefix `-` for descending, comma-separate several) or expressions such as `User.name.desc()`. An unknown or hidden name raises `InvalidSortError` (400, with a JSON body), so clients can't sort on `password_hash` to infer its values. `User.sortable_fields()` lists the accepted names.
+- **Stable order.** The primary key is always the last sort key, so a row never appears on two pages. Without `order_by`, rows are ordered by `created_at` (when present), then primary key.
+- **Filters.** Keyword arguments are exact-match `column=value` filters, as in `filter_all()`.
+- **Soft delete.** Deleted rows are hidden. Use `include_deleted=True` to include them.
+- **Fewer queries.** On the last page `total` is computed from the fetched rows, so no `COUNT` runs. `count=False` skips the `COUNT` on every page. `total` and `pages` are then `None`, but `has_next` is still exact.
+
+For ranges, joins, `OR` or eager loading, pass a statement built with `select()` as `query=`. Filters, sorting and the page metadata still apply, and an `order_by` replaces the statement's own `ORDER BY`:
+
+```python
+stmt = User.select().where(User.created_at >= since).options(selectinload(User.posts))
+page = User.paginate(query=stmt, page=request.args.get("page"), order_by="-created_at")
+```
 
 ### Anything more complex
 
@@ -149,7 +177,7 @@ stmt = (
     .order_by(User.name)
 )
 users = db.session.scalars(stmt).all()
-page = db.paginate(stmt, page=1, per_page=20)    # Flask-SQLAlchemy pagination object
+page = User.paginate(query=stmt, page=1, per_page=20)
 ```
 
 ## Typing

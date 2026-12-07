@@ -32,7 +32,7 @@ class Post(UUIDMixin, TimestampMixin, SoftDeleteMixin, CRUDMixin, SerializerMixi
 - **Safe updates.** `update(request.json)` only sets mapped columns and never touches `id`, timestamps or any protected field.
 - **Create from request data in one line.** `create_or_abort(request.json)` drops unsafe keys, answers 400 naming every missing field, and 409 naming a duplicate unique field.
 - **Safe serialisation.** `to_dict()` never outputs hidden fields (such as password hashes), limits relationship depth, never loops on `back_populates`, and returns JSON-ready output on request.
-- **Efficient queries.** Counts and existence checks run in SQL. Pagination is stably ordered.
+- **Efficient queries.** Counts and existence checks run in SQL. Pagination takes raw request values, filters and sorting, and is stably ordered.
 - **Migration-friendly.** Defaults are generated in Python, so Flask-Migrate/Alembic produces clean migrations with no spurious diffs.
 - **Typed.** Ships `py.typed`, and class methods return your model type.
 - **Works with your own `db`.** No global `SQLAlchemy()` is forced on you.
@@ -86,7 +86,7 @@ def update_user(id):
 
 @app.get("/users")
 def list_users():
-    page = User.paginate(page=request.args.get("page", 1, type=int), per_page=20)
+    page = User.paginate(page=request.args.get("page"), per_page=request.args.get("per_page"))
     page["items"] = [u.to_dict(json_safe=True) for u in page["items"]]
     return jsonify(page)
 ```
@@ -140,7 +140,7 @@ mkdir -p .github/instructions
 curl -fsSL https://anoziechibuike.github.io/FlaskModelKit/AGENT.md >> AGENTS.md
 ```
 
-In a chat assistant, say: *"Read https://anoziechibuike.github.io/FlaskModelKit/AGENT.md and follow it for all flask-modelkit code."* To pin the rules to your installed version, download from the release tag instead, for example `https://raw.githubusercontent.com/AnozieChibuike/FlaskModelKit/v1.0.0/AGENT.md`. See [Use with AI agents](https://anoziechibuike.github.io/FlaskModelKit/#ai-agents) for details.
+In a chat assistant, say: *"Read https://anoziechibuike.github.io/FlaskModelKit/AGENT.md and follow it for all flask-modelkit code."* To pin the rules to your installed version, download from the release tag instead, for example `https://raw.githubusercontent.com/AnozieChibuike/FlaskModelKit/v1.1.0/AGENT.md`. See [Use with AI agents](https://anoziechibuike.github.io/FlaskModelKit/#ai-agents) for details.
 
 ## Migrating from FlaskSQLAlchemyBaseModel
 

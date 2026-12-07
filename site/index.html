@@ -415,7 +415,7 @@ a.stat:hover { border-color: var(--accent); text-decoration: none; }
     </span>
     <span class="brand-name">flask-modelkit</span>
   </a>
-  <span class="brand-ver">v1.0.0</span>
+  <span class="brand-ver">v1.1.0</span>
   <div class="topbar-spacer"></div>
   <div class="search" role="search">
     <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -528,7 +528,7 @@ a.stat:hover { border-color: var(--accent); text-decoration: none; }
     <div class="feature"><h4>Soft delete that really hides rows</h4><p>Deleted rows are filtered out of every ORM query: helpers, <code>Model.query</code>, <code>db.select()</code>, <code>session.get()</code> and relationship loads.</p></div>
     <div class="feature"><h4>Safe writes from request data</h4><p><code>create_or_abort(request.json)</code> and <code>update(request.json)</code> only set mapped columns and never touch <code>id</code>, timestamps or a <code>protected_column()</code>. Missing or duplicate fields get a 400 or 409 that names them.</p></div>
     <div class="feature"><h4>Safe serialisation</h4><p><code>to_dict()</code> never outputs a <code>hidden_column()</code>, limits relationship depth, never loops on <code>back_populates</code>, and can return JSON-ready values. <code>secret_column()</code> is hidden and protected at once.</p></div>
-    <div class="feature"><h4>Efficient queries</h4><p>Counts and existence checks run in SQL. Pagination has a stable order, so no row appears on two pages.</p></div>
+    <div class="feature"><h4>Efficient queries</h4><p>Counts and existence checks run in SQL. Pagination takes raw request values, filters and sorting, has a stable order so no row appears on two pages, and skips the <code>COUNT</code> when it can.</p></div>
     <div class="feature"><h4>Clean migrations</h4><p>Defaults are generated in Python, so Alembic never produces endless "alter column" diffs.</p></div>
     <div class="feature"><h4>Typed</h4><p>Ships <code>py.typed</code>. <code>User.get()</code> returns <code>User | None</code>, <code>User.filter_all()</code> returns <code>list[User]</code>.</p></div>
     <div class="feature"><h4>Uses your <code>db</code></h4><p>No global <code>SQLAlchemy()</code> is forced on you. Mix into your own <code>db.Model</code>, or use the bundled one.</p></div>
@@ -558,6 +558,7 @@ a.stat:hover { border-color: var(--accent); text-decoration: none; }
     utcnow,             # the UTC clock the timestamps use
     PaginationReturn,   # TypedDict returned by paginate()
     InvalidBodyError, MissingFieldsError, DuplicateValueError,  # create_or_abort() errors
+    InvalidSortError,   # paginate(order_by=...) named an unsortable field
     db, BaseModel,      # optional bundled SQLAlchemy() and abstract base
 )</code></pre></div>
 </section>
@@ -625,7 +626,7 @@ def update_user(id):
 
 @app.get("/users")
 def list_users():
-    page = User.paginate(page=request.args.get("page", 1, type=int), per_page=20)
+    page = User.paginate(page=request.args.get("page"), per_page=request.args.get("per_page"))
     page["items"] = [u.to_dict(json_safe=True) for u in page["items"]]
     return jsonify(page)</code></pre></div>
     </li>
@@ -702,7 +703,7 @@ and follow it for everything that uses flask-modelkit in this conversation.</cod
   </div>
   <p class="muted">Commit the file it creates so everyone on your team, and every CI agent, gets the same rules.</p>
 
-  <div class="callout note"><strong class="t">Keep it in step with your version</strong><p>The link above always serves the latest rules. To match the version in your <code>requirements.txt</code>, download from the release tag instead, for example <code>https://raw.githubusercontent.com/AnozieChibuike/FlaskModelKit/v1.0.0/AGENT.md</code>. Run the command again after upgrading.</p></div>
+  <div class="callout note"><strong class="t">Keep it in step with your version</strong><p>The link above always serves the latest rules. To match the version in your <code>requirements.txt</code>, download from the release tag instead, for example <code>https://raw.githubusercontent.com/AnozieChibuike/FlaskModelKit/v1.1.0/AGENT.md</code>. Run the command again after upgrading.</p></div>
 
   <h3>What it teaches the agent</h3>
   <ul style="padding-left:22px;display:grid;gap:6px">
@@ -1214,7 +1215,7 @@ except IntegrityError:
       <tr><td><code>Model.exists(**f)</code></td><td><code>bool</code></td><td><code>EXISTS</code></td></tr>
       <tr><td><code>Model.count_all()</code></td><td><code>int</code></td><td><code>COUNT</code></td></tr>
       <tr><td><code>Model.filter_and_count_all(**f)</code></td><td><code>int</code></td><td><code>COUNT … WHERE</code></td></tr>
-      <tr><td><code>Model.paginate(page, per_page)</code></td><td><code>PaginationReturn</code></td><td><code>LIMIT/OFFSET</code> + <code>COUNT</code></td></tr>
+      <tr><td><code>Model.paginate(page, per_page, order_by=, query=, **filters)</code></td><td><code>PaginationReturn</code></td><td><code>LIMIT/OFFSET</code> + <code>COUNT</code> (skipped on the last page)</td></tr>
       <tr><td><code>Model.select()</code></td><td><code>Select</code> to build on</td><td>none until run</td></tr>
     </tbody>
   </table></div>
@@ -1232,18 +1233,33 @@ User.get(None), User.get("")                  # None, no query</code></pre></div
   <span class="eyebrow">Guide · Queries</span>
   <h2><a class="anchor" href="#pagination">Pagination</a></h2>
   <div class="code"><pre><code class="language-python">User.paginate(page=2, per_page=20)
-# {"items": [&lt;User&gt;, ...], "total": 135, "pages": 7, "page": 2, "per_page": 20}</code></pre></div>
-  <ul style="padding-left:22px;display:grid;gap:6px">
-    <li>Ordered by <code>created_at</code>, then primary key, so a row never appears on two pages. Models without timestamps are ordered by primary key.</li>
-    <li>An out-of-range page returns an empty <code>items</code> list, not an error.</li>
-    <li>The return value is a plain dict, typed as <a href="#api-paginationreturn"><code>PaginationReturn</code></a>, so you can replace <code>items</code> before returning it:</li>
-  </ul>
+# {"items": [&lt;User&gt;, ...], "total": 135, "pages": 7, "page": 2, "per_page": 20,
+#  "has_next": True, "has_prev": True, "next_page": 3, "prev_page": 1}</code></pre></div>
+  <p>A list endpoint can pass the query string straight in:</p>
   <div class="code"><pre><code class="language-python">@app.get("/users")
 def list_users():
-    page = User.paginate(page=request.args.get("page", 1, type=int), per_page=20)
+    page = User.paginate(
+        page=request.args.get("page"),
+        per_page=request.args.get("per_page"),
+        order_by=request.args.get("sort"),   # "name", "-created_at", "name,-created_at"
+        is_active=True,                      # column=value filters
+    )
     page["items"] = [u.to_dict(json_safe=True) for u in page["items"]]
     return jsonify(page)</code></pre></div>
-  <p><code>paginate()</code> does not take filters. To paginate a filtered query, build it with <code>select()</code> and use Flask-SQLAlchemy's <code>db.paginate</code>, as shown next.</p>
+  <ul style="padding-left:22px;display:grid;gap:6px">
+    <li><strong>Request values are safe to pass.</strong> <code>page</code> and <code>per_page</code> accept the raw strings. A missing, non-numeric or out-of-range value falls back to page 1 and 10 per page, and <code>per_page</code> is capped at <code>max_per_page</code> (default 100, <code>None</code> for no cap). A page past the end returns an empty <code>items</code> list, and its <code>prev_page</code> points at the last page.</li>
+    <li><strong>Sorting.</strong> <code>order_by</code> takes column names (prefix <code>-</code> for descending, comma-separate several) or SQLAlchemy expressions such as <code>User.name.desc()</code>. An unknown or <a href="#hidden-fields">hidden</a> name raises <code>InvalidSortError</code> (400, JSON body), so a client can't sort on <code>password_hash</code> to guess its values. <code>User.sortable_fields()</code> lists the accepted names.</li>
+    <li><strong>Stable order.</strong> The primary key is always the last sort key, so a row never appears on two pages, even when many rows share a sort value. With no <code>order_by</code>, rows are ordered by <code>created_at</code> (when present), then primary key.</li>
+    <li><strong>Filters.</strong> Keyword arguments are exact-match <code>column=value</code> filters, as in <code>filter_all()</code>. For anything else, pass <code>query=</code> (below).</li>
+    <li><strong>Soft delete.</strong> Deleted rows are hidden. Use <code>include_deleted=True</code> to include them, for example in an admin view.</li>
+    <li><strong>Fewer queries.</strong> On the last page, <code>total</code> is computed from the rows already fetched, so no <code>COUNT</code> runs. <code>count=False</code> skips the <code>COUNT</code> on every page, which helps on large tables. <code>total</code> and <code>pages</code> are then <code>None</code>, but <code>has_next</code> is still exact.</li>
+    <li>The return value is a plain dict, typed as <a href="#api-paginationreturn"><code>PaginationReturn</code></a>, so you can replace <code>items</code> before returning it.</li>
+  </ul>
+  <h3>Paginating a custom query</h3>
+  <p>For ranges, joins, <code>OR</code> or eager loading, build the statement with <a href="#custom-queries"><code>select()</code></a> and pass it as <code>query=</code>. Filters, sorting, the page metadata and soft-delete handling all still apply:</p>
+  <div class="code"><pre><code class="language-python">stmt = User.select().where(User.created_at &gt;= since).options(selectinload(User.posts))
+page = User.paginate(query=stmt, page=request.args.get("page"), order_by="-created_at")</code></pre></div>
+  <p>If you give <code>order_by</code>, it replaces any <code>ORDER BY</code> already on <code>query</code>.</p>
 </section>
 
 <section class="doc" id="custom-queries" data-group="Guides">
@@ -1259,7 +1275,7 @@ stmt = (
     .order_by(User.name)
 )
 users = db.session.scalars(stmt).all()
-page = db.paginate(stmt, page=1, per_page=20)    # Flask-SQLAlchemy pagination object</code></pre></div>
+page = User.paginate(query=stmt, page=1, per_page=20)</code></pre></div>
   <p><code>Model.select(include_deleted=True)</code> returns the same statement with soft-deleted rows included.</p>
 </section>
 
@@ -1717,16 +1733,14 @@ def create_post(user_id):
 
 @bp.get("/posts")
 def list_published():
-    # paginate() has no filters, so build the query and use db.paginate
-    stmt = (Post.select()
-            .where(Post.status == PostStatus.PUBLISHED)
-            .order_by(Post.created_at.desc()))
-    page = db.paginate(stmt, page=request.args.get("page", 1, type=int),
-                       per_page=10, error_out=False)
-    return jsonify({
-        "items": [p.to_dict(depth=0, json_safe=True) for p in page.items],
-        "total": page.total, "page": page.page, "pages": page.pages,
-    })
+    # ?page=2&amp;sort=-created_at; bad values fall back to defaults, bad sorts are a 400
+    page = Post.paginate(
+        page=request.args.get("page"),
+        order_by=request.args.get("sort", "-created_at"),
+        status=PostStatus.PUBLISHED,
+    )
+    page["items"] = [p.to_dict(depth=0, json_safe=True) for p in page["items"]]
+    return jsonify(page)
 
 
 @bp.get("/posts/&lt;id&gt;")
@@ -1973,8 +1987,12 @@ def countries():
       <div class="api-body"><p>Whether any row matches, with SQL <code>EXISTS</code>.</p></div>
     </div>
     <div class="api" id="api-paginate">
-      <div class="api-sig"><span class="kind">classmethod</span><span class="name">paginate(page=1, per_page=10)</span><span class="ret">→ PaginationReturn</span></div>
-      <div class="api-body"><p>One page, ordered by <code>created_at</code> (when present) then primary key. Out-of-range pages return empty <code>items</code>.</p></div>
+      <div class="api-sig"><span class="kind">classmethod</span><span class="name">paginate(page=1, per_page=10, *, order_by=None, query=None, include_deleted=False, max_per_page=100, count=True, **filters)</span><span class="ret">→ PaginationReturn</span></div>
+      <div class="api-body"><p>One page of objects. <code>page</code>/<code>per_page</code> accept raw <code>request.args</code> strings; invalid values fall back to 1 and 10, and <code>per_page</code> is capped at <code>max_per_page</code>. <code>order_by</code> takes <code>"name"</code>, <code>"-name"</code>, <code>"a,-b"</code> or column expressions, and raises <code>InvalidSortError</code> (400) for unknown or hidden names. The primary key is always the final tie-breaker. <code>query</code> is a <code>select(Model)</code> to paginate instead of the whole table. <code>**filters</code> are exact-match. <code>count=False</code> skips the <code>COUNT</code>. Out-of-range pages return empty <code>items</code>. See <a href="#pagination">Pagination</a>.</p></div>
+    </div>
+    <div class="api" id="api-sortable-fields">
+      <div class="api-sig"><span class="kind">classmethod</span><span class="name">sortable_fields()</span><span class="ret">→ frozenset[str]</span></div>
+      <div class="api-body"><p>Column names <code>paginate(order_by=...)</code> accepts as strings: every mapped column except hidden ones.</p></div>
     </div>
     <div class="api" id="api-select">
       <div class="api-sig"><span class="kind">classmethod</span><span class="name">select(include_deleted=False)</span><span class="ret">→ Select</span></div>
@@ -2039,16 +2057,20 @@ def countries():
       <div class="api-body">
         <dl class="params">
           <dt>items</dt><dd><code>list</code> of model objects on this page</dd>
-          <dt>total</dt><dd><code>int</code>, rows across all pages</dd>
-          <dt>pages</dt><dd><code>int</code>, number of pages</dd>
+          <dt>total</dt><dd><code>int | None</code>, rows across all pages (<code>None</code> with <code>count=False</code>)</dd>
+          <dt>pages</dt><dd><code>int | None</code>, number of pages, <code>0</code> when there are no rows (<code>None</code> with <code>count=False</code>)</dd>
           <dt>page</dt><dd><code>int</code>, the current page (1-based)</dd>
-          <dt>per_page</dt><dd><code>int</code>, page size</dd>
+          <dt>per_page</dt><dd><code>int</code>, page size after the <code>max_per_page</code> cap</dd>
+          <dt>has_next</dt><dd><code>bool</code>, whether a later page has rows</dd>
+          <dt>has_prev</dt><dd><code>bool</code>, whether <code>prev_page</code> is set</dd>
+          <dt>next_page</dt><dd><code>int | None</code></dd>
+          <dt>prev_page</dt><dd><code>int | None</code>, the last page when <code>page</code> is past the end</dd>
         </dl>
       </div>
     </div>
     <div class="api" id="api-errors">
-      <div class="api-sig"><span class="kind attr">exceptions</span><span class="name">InvalidBodyError · MissingFieldsError · DuplicateValueError</span></div>
-      <div class="api-body"><p>Raised by <code>create_or_abort()</code>. Subclasses of Werkzeug <code>BadRequest</code> (400) and <code>Conflict</code> (409) that render a JSON body <code>{"error", "message", "fields"}</code>. <code>e.fields</code> holds the field names.</p></div>
+      <div class="api-sig"><span class="kind attr">exceptions</span><span class="name">InvalidBodyError · MissingFieldsError · DuplicateValueError · InvalidSortError</span></div>
+      <div class="api-body"><p>Raised by <code>create_or_abort()</code>, and <code>InvalidSortError</code> by <code>paginate(order_by=...)</code> (<code>e.sortable</code> lists the accepted names). Subclasses of Werkzeug <code>BadRequest</code> (400) and <code>Conflict</code> (409) that render a JSON body <code>{"error", "message", "fields"}</code>. <code>e.fields</code> holds the field names.</p></div>
     </div>
     <div class="api">
       <div class="api-sig"><span class="kind attr">object</span><span class="name">db</span><span class="ret">: SQLAlchemy</span></div>
@@ -2335,7 +2357,7 @@ def countries():
   const $ = id => document.getElementById(id);
   const out = { code: $('b-code'), schema: $('b-schema'), methods: $('b-methods') };
   const CRUD = ['create()', 'create_or_abort()', 'save()', 'update()', 'delete()', 'get()', 'get_or_404()', 'all()',
-    'filter_one()', 'filter_all()', 'exists()', 'count_all()', 'filter_and_count_all()', 'paginate()', 'select()'];
+    'filter_one()', 'filter_all()', 'exists()', 'count_all()', 'filter_and_count_all()', 'paginate()', 'sortable_fields()', 'select()'];
   function build() {
     const pk = document.querySelector('input[name="pk"]:checked').value;
     const ts = $('f-ts').checked, crud = $('f-crud').checked, ser = $('f-ser').checked, soft = $('f-soft').checked;

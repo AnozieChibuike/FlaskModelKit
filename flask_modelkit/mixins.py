@@ -42,6 +42,7 @@ __all__ = [
     "BaseModelMixin",
     "PaginationReturn",
     "InvalidBodyError",
+    "InvalidSortError",
     "MissingFieldsError",
     "DuplicateValueError",
     "hidden_column",
@@ -241,6 +242,21 @@ class DuplicateValueError(_JSONHTTPError, Conflict):
         )
 
 
+class InvalidSortError(_JSONHTTPError, BadRequest):
+    """400: ``paginate(order_by=...)`` named a field that can't be sorted on.
+    ``.fields`` lists the rejected names; ``.sortable`` the accepted ones."""
+
+    error = "invalid_sort"
+
+    def __init__(self, fields: Iterable[str], sortable: Iterable[str]) -> None:
+        self.fields = list(fields)
+        self.sortable = sorted(sortable)
+        super().__init__(
+            description=f"Cannot sort by: {', '.join(self.fields)}. "
+            f"Sortable fields: {', '.join(self.sortable)}."
+        )
+
+
 def _blank(value: Any) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
 
@@ -267,11 +283,41 @@ def _required_columns(cls: type) -> tuple[str, ...]:
 
 
 class PaginationReturn(TypedDict):
+    """One page of results, as returned by ``paginate()``. A plain dict, so
+    ``items`` can be replaced (e.g. with ``to_dict()`` output) before
+    returning it from a view."""
+
     items: list[Any]
-    total: int
-    pages: int
+    #: Number of matching rows; ``None`` when called with ``count=False``.
+    total: int | None
+    #: Number of pages (``0`` when there are no rows); ``None`` with ``count=False``.
+    pages: int | None
     page: int
     per_page: int
+    has_next: bool
+    has_prev: bool
+    next_page: int | None
+    prev_page: int | None
+
+
+_DEFAULT_PER_PAGE = 10
+_MAX_PAGE = 2**31 - 1  # keeps OFFSET inside a 64-bit integer on every backend
+
+
+def _positive_int(value: Any, default: int) -> int:
+    """``value`` as an int >= 1, or ``default`` when it is missing, not a
+    whole number (``"abc"``, ``"2.5"``, ``True``) or below 1. Accepts the raw
+    strings from ``request.args``."""
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            return default
+    if not isinstance(value, int) or value < 1:
+        return default
+    return value
 
 
 class CRUDMixin(_SessionMixin):
@@ -559,23 +605,150 @@ class CRUDMixin(_SessionMixin):
         return bool(session.scalar(sa.select(sa.select(cls).filter_by(**filters).exists())))
 
     @classmethod
-    def paginate(cls, page: int = 1, per_page: int = 10) -> PaginationReturn:
-        """One page of objects, ordered by ``created_at`` (when present)
-        then primary key, so pages are stable."""
-        order = [getattr(cls, "created_at")] if hasattr(cls, "created_at") else []
-        order += list(sa.inspect(cls).primary_key)
-        pagination = cls._db().paginate(
-            sa.select(cls).order_by(*order),
-            page=page,
-            per_page=per_page,
-            error_out=False,
+    def sortable_fields(cls) -> frozenset[str]:
+        """Column names ``paginate(order_by="...")`` accepts as strings:
+        every mapped column except hidden ones (sorting on a hidden column
+        would leak its values through the row order)."""
+        hidden = _flagged_keys(cls, "hidden") | getattr(cls, "__hidden_fields__", frozenset())
+        return frozenset(sa.inspect(cls).column_attrs.keys()) - hidden
+
+    @classmethod
+    def _order_clauses(cls, order_by: Any) -> list[Any]:
+        """SQL ORDER BY clauses from ``"name"``, ``"-name"``,
+        ``"name,-created_at"``, column expressions, or a list of those."""
+        items = list(order_by) if isinstance(order_by, (list, tuple)) else [order_by]
+        clauses: list[Any] = []
+        bad: list[str] = []
+        sortable = cls.sortable_fields()
+        for item in items:
+            if not isinstance(item, str):
+                clauses.append(item)
+                continue
+            for token in item.split(","):
+                token = token.strip()
+                if not token:
+                    continue
+                desc = token.startswith("-")
+                key = token.lstrip("+-").strip()
+                if key not in sortable:
+                    bad.append(key or token)
+                    continue
+                column = getattr(cls, key)
+                clauses.append(column.desc() if desc else column.asc())
+        if bad:
+            raise InvalidSortError(bad, sortable)
+        return clauses
+
+    @classmethod
+    def paginate(
+        cls,
+        page: int | str | None = 1,
+        per_page: int | str | None = _DEFAULT_PER_PAGE,
+        *,
+        order_by: Any = None,
+        query: sa.Select[Any] | None = None,
+        include_deleted: bool = False,
+        max_per_page: int | None = 100,
+        count: bool = True,
+        **filters: Any,
+    ) -> PaginationReturn:
+        """One page of objects.
+
+        ``page`` and ``per_page`` may be passed straight from
+        ``request.args``: missing, non-numeric or out-of-range values fall
+        back to page 1 and 10 per page, and ``per_page`` is capped at
+        ``max_per_page`` (``None`` for no cap). A page past the end returns
+        empty ``items``, never an error.
+
+        Args:
+            order_by: Sort order. Column names as strings, ``-`` for
+                descending (``"-created_at"``, ``"name,-created_at"``), so a
+                ``?sort=`` query parameter can be passed in; an unknown or
+                hidden name raises ``InvalidSortError`` (HTTP 400). Column
+                expressions (``User.name.desc()``) and lists also work.
+                Replaces any ORDER BY on ``query``. The primary key is always
+                added last, so a row never appears on two pages. Default:
+                ``created_at`` (when present), then primary key.
+            query: A ``select(Model)`` statement to paginate instead of the
+                whole table, for ranges, joins, ``OR`` and so on. Start from
+                ``Model.select()``.
+            include_deleted: Include soft-deleted rows.
+            count: ``False`` skips the ``COUNT`` query (useful on large
+                tables); ``total`` and ``pages`` are then ``None`` but
+                ``has_next`` is still exact.
+            **filters: Exact-match ``column=value`` filters, as in
+                ``filter_all()``.
+
+        Returns:
+            ``{"items", "total", "pages", "page", "per_page", "has_next",
+            "has_prev", "next_page", "prev_page"}``
+        """
+        page = min(_positive_int(page, 1), _MAX_PAGE)
+        per_page = _positive_int(per_page, _DEFAULT_PER_PAGE)
+        if max_per_page is not None:
+            per_page = min(per_page, max(1, max_per_page))
+
+        if query is None:
+            stmt: sa.Select[Any] = sa.select(cls)
+        elif isinstance(query, sa.Select):
+            stmt = query
+        else:
+            raise TypeError(
+                f"query must be a select() statement such as {cls.__name__}.select(), "
+                f"not {type(query).__name__}"
+            )
+
+        mapper = sa.inspect(cls)
+        if filters:
+            unknown = [k for k in filters if k not in mapper.attrs]
+            if unknown:
+                raise TypeError(f"{cls.__name__} has no attribute(s): {', '.join(unknown)}")
+            stmt = stmt.where(*(getattr(cls, k) == v for k, v in filters.items()))
+
+        if include_deleted:
+            stmt = stmt.execution_options(include_deleted=True)
+        include_deleted = bool(stmt.get_execution_options().get("include_deleted", False))
+
+        pk = list(mapper.primary_key)
+        if order_by is not None:
+            stmt = stmt.order_by(None).order_by(*cls._order_clauses(order_by), *pk)
+        else:
+            default = [cls.created_at] if "created_at" in mapper.column_attrs else []  # type: ignore[attr-defined]
+            stmt = stmt.order_by(*default, *pk)
+
+        session = cls._session()
+        offset = (page - 1) * per_page
+        rows = list(
+            session.execute(stmt.limit(per_page + 1).offset(offset)).unique().scalars()
         )
+        has_next = len(rows) > per_page
+        items = rows[:per_page]
+
+        total: int | None = None
+        if not count:
+            pass
+        elif not has_next and (items or page == 1):
+            total = offset + len(items)  # last page reached: no COUNT needed
+        else:
+            count_stmt = sa.select(sa.func.count()).select_from(stmt.order_by(None).subquery())
+            if include_deleted:
+                count_stmt = count_stmt.execution_options(include_deleted=True)
+            total = session.scalar(count_stmt) or 0
+
+        pages = None if total is None else -(-total // per_page)
+        prev_page = page - 1 if page > 1 else None
+        if prev_page is not None and pages is not None:
+            prev_page = min(prev_page, pages) or None  # past the end: point at the last page
         return {
-            "items": pagination.items,
-            "total": pagination.total or 0,
-            "pages": pagination.pages,
-            "page": pagination.page,
-            "per_page": pagination.per_page,
+            "items": items,
+            "total": total,
+            "pages": pages,
+            "page": page,
+            "per_page": per_page,
+            "has_next": has_next,
+            "has_prev": prev_page is not None,
+            "next_page": page + 1 if has_next else None,
+            "prev_page": prev_page,
         }
 
 

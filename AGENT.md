@@ -78,7 +78,8 @@ def edit_post(id):
 
 @app.get("/posts")
 def list_posts():
-    page = Post.paginate(page=request.args.get("page", 1, type=int), per_page=20)
+    page = Post.paginate(page=request.args.get("page"), per_page=request.args.get("per_page"),
+                         order_by=request.args.get("sort"))
     page["items"] = [p.to_dict(depth=0, json_safe=True) for p in page["items"]]
     return jsonify(page)
 ```
@@ -92,7 +93,10 @@ def list_posts():
 - `Model.get(id)` returns the object or `None`, and `Model.get_or_404(id)` aborts with 404.
 - `filter_one(**f)` and `filter_all(**f)` take exact-match `column=value` pairs, combined with AND.
 - `exists(**f)`, `count_all()` and `filter_and_count_all(**f)` run in SQL. Use them instead of `len(Model.all())`.
-- `paginate(page, per_page)` takes no filters. For filtered or sorted pages, use `db.paginate(Model.select().where(...).order_by(...), page=..., per_page=...)`.
+- `paginate()` accepts raw `request.args` values for `page`/`per_page` (bad values fall back to 1 and 10; `per_page` is capped at `max_per_page=100`). Don't parse or validate them yourself.
+- `paginate(order_by="name,-created_at", **filters)` sorts and filters. An unknown or hidden sort field raises `InvalidSortError` (400 JSON), so `request.args.get("sort")` can be passed directly. Never build `order_by` with `sa.text()` from request data.
+- For ranges, `OR`, `LIKE` or joins, pass `query=Model.select().where(...)` to `paginate()`. Don't use `db.paginate`.
+- Returns `{"items", "total", "pages", "page", "per_page", "has_next", "has_prev", "next_page", "prev_page"}`. `count=False` skips the `COUNT` (`total`/`pages` become `None`).
 - For ranges, `OR`, `LIKE` or joins, start from `Model.select()` and run it with `db.session.scalars(stmt)`.
 
 ## Soft delete (`SoftDeleteMixin`)
